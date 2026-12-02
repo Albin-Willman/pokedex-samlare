@@ -11,7 +11,7 @@ echo "== lint"
 npx --yes eslint@10.15.0 app.js collection.js
 
 echo "== unit tests"
-node --test tests/
+node --test tests/*.test.js
 
 echo "== smoke test"
 PORT=$((8800 + RANDOM % 100))
