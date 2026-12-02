@@ -1,3 +1,6 @@
+Pushing to main deploys to his phone: run `tools/check.sh` first (CI runs it too and blocks a failing deploy).
+Collection storage and backup-code rules: see GLOSSARY.md ("Collection", "Backup code").
+
 ## Agent skills
 
 ### Issue tracker
