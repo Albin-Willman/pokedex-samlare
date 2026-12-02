@@ -209,17 +209,18 @@ dialog h3{margin:22px 0 6px;font-size:18px}
 <dialog id="info" aria-labelledby="iName"><div id="infoBody"></div></dialog>
 
 <script src="pokemon.js"></script>
-<script>
+<script type="module">
+import { createCollection } from "./collection.js";
 {
-const KEY = "pokedex-samling-v1";
 const REG = ["Kanto","Johto","Hoenn","Sinnoh","Unova","Kalos","Alola","Galar","Paldea"];
 const TOTAL = POKEMON.length;
 const $ = id => document.getElementById(id);
 const norm = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
-let owned = new Set();
-try { owned = new Set(JSON.parse(localStorage.getItem(KEY) || "[]")); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify([...owned])); } catch (e) {} };
+// localStorage kan saknas eller kasta (t.ex. privat läge); då sparas inget.
+let storage;
+try { storage = localStorage; storage.getItem("x"); } catch (e) { storage = { getItem: () => null, setItem() {} }; }
+const col = createCollection({ storage, dex: POKEMON.map(([n, , g]) => [n, g]) });
 
 const view = { show: "all", gen: 0, q: "" };
 
@@ -246,17 +247,16 @@ const cards = [...grid.children];
 const search = POKEMON.map(([n, name]) => norm(name));
 
 function renderGens() {
-  const counts = Array(10).fill(0), sizes = Array(10).fill(0);
-  for (const [n, , g] of POKEMON) { sizes[g]++; if (owned.has(n)) counts[g]++; }
-  $("gens").innerHTML = `<button data-gen="0" aria-pressed="${view.gen === 0}" aria-label="Alla generationer"><b>Alla</b><i>${owned.size}/${TOTAL}</i></button>` +
-    REG.map((r, i) => {
-      const g = i + 1;
-      return `<button data-gen="${g}" aria-pressed="${view.gen === g}" class="${counts[g] === sizes[g] ? "done" : ""}" aria-label="Generation ${g}, ${r}" title="${r}"><b>Gen ${g}</b><i>${counts[g]}/${sizes[g]}</i></button>`;
+  const p = col.progress();
+  $("gens").innerHTML = `<button data-gen="0" aria-pressed="${view.gen === 0}" aria-label="Alla generationer"><b>Alla</b><i>${p.owned}/${p.total}</i></button>` +
+    p.gens.map(({ gen: g, owned, size }) => {
+      const r = REG[g - 1];
+      return `<button data-gen="${g}" aria-pressed="${view.gen === g}" class="${owned === size ? "done" : ""}" aria-label="Generation ${g}, ${r}" title="${r}"><b>Gen ${g}</b><i>${owned}/${size}</i></button>`;
     }).join("");
 }
 
 function renderTop() {
-  const h = owned.size, r = h / TOTAL * 100;
+  const h = col.progress().owned, r = h / TOTAL * 100;
   const p = r > 0 && r < 10 ? r.toFixed(1).replace(".", ",") : Math.floor(r);
   $("have").textContent = h;
   $("left").textContent = TOTAL - h;
@@ -270,7 +270,7 @@ function filter() {
   const num = /^\d+$/.test(q) ? +q : 0;
   let shown = 0;
   POKEMON.forEach(([n, , g], i) => {
-    const has = owned.has(n);
+    const has = col.has(n);
     const ok = (view.show === "all" || (view.show === "has") === has) &&
       (!view.gen || g === view.gen) &&
       (!q || (num ? n === num || String(n).startsWith(q) : search[i].includes(q)));
@@ -283,7 +283,7 @@ function filter() {
 }
 
 function paint(i) {
-  const n = POKEMON[i][0], c = cards[i], has = owned.has(n);
+  const n = POKEMON[i][0], c = cards[i], has = col.has(n);
   c.classList.toggle("has", has);
   c.setAttribute("aria-pressed", has);
 }
@@ -301,30 +301,30 @@ function toast(text, undo) {
   tTimer = setTimeout(() => $("toast").classList.remove("show"), 4000);
 }
 
-function setOwned(i, has) {
-  const n = POKEMON[i][0];
-  has ? owned.add(n) : owned.delete(n);
-  save(); paint(i);
-}
+// Allt som ändrar samlingen ritas om härifrån. Omfiltrering väljer varje anropare själv.
+col.onChange(({ n }) => {
+  if (n) paint(n - 1); else cards.forEach((_, i) => paint(i));
+  renderTop(); renderGens();
+});
 
-function cheer(i, has) {
-  const [n, name, g] = POKEMON[i];
+function cheer(i, has, ms) {
+  const name = POKEMON[i][1];
   if (!has) return `${name} borttagen`;
-  if (owned.size === TOTAL) return "WOW! Du har alla 1025!";
-  if (POKEMON.every(([m, , gg]) => gg !== g || owned.has(m))) return `Gen ${g} ${REG[g - 1]} är klar!`;
-  if (owned.size % 50 === 0) return `${name} – nu har du ${owned.size}!`;
+  if (ms?.kind === "all") return "WOW! Du har alla 1025!";
+  if (ms?.kind === "gen") return `Gen ${ms.gen} ${REG[ms.gen - 1]} är klar!`;
+  if (ms?.kind === "fifty") return `${name} – nu har du ${ms.count}!`;
   return `${name} tillagd!`;
 }
+// Växlar en Pokémon och returnerar texten att visa.
 function toggle(i) {
-  const has = !owned.has(POKEMON[i][0]);
-  setOwned(i, has);
+  const n = POKEMON[i][0], has = !col.has(n);
+  const ms = col.set(n, has);
   if (has) {
     const c = cards[i];
     c.classList.remove("pop"); void c.offsetWidth; c.classList.add("pop");
     try { navigator.vibrate && navigator.vibrate(15); } catch (e) {}
   }
-  renderTop(); renderGens();
-  return has;
+  return { has, text: cheer(i, has, ms) };
 }
 
 grid.addEventListener("click", e => {
@@ -332,8 +332,8 @@ grid.addEventListener("click", e => {
   const i = +c.dataset.n - 1;
   if (prefs.mode === "info") { showInfo(i); return; }
   // Behåll kortet synligt tills nästa filtrering, så det inte hoppar iväg under fingret.
-  const has = toggle(i);
-  toast(cheer(i, has), () => { setOwned(i, !has); refresh(); });
+  const { has, text } = toggle(i);
+  toast(text, () => { col.set(POKEMON[i][0], !has); filter(); });
 });
 
 // Tryck utanför en dialog stänger den.
@@ -355,14 +355,14 @@ function evoLine(n) {
     stages.push(next);
   }
   if (stages.length === 1) return '<p class="none">Den här Pokémon utvecklas inte.</p>';
-  const col = stages.some(st => st.length > 2);
-  return `<div class="evo${col ? " col" : ""}">` + stages.map(st => '<div class="st">' + st.map(m =>
-    `<button class="ev${owned.has(m) ? " has" : ""}${m === n ? " cur" : ""}" data-go="${m}" aria-label="${POKEMON[m - 1][1]}"><img src="sprites/${m}.png" alt=""><span>${POKEMON[m - 1][1]}</span></button>`
+  const stacked = stages.some(st => st.length > 2);
+  return `<div class="evo${stacked ? " col" : ""}">` + stages.map(st => '<div class="st">' + st.map(m =>
+    `<button class="ev${col.has(m) ? " has" : ""}${m === n ? " cur" : ""}" data-go="${m}" aria-label="${POKEMON[m - 1][1]}"><img src="sprites/${m}.png" alt=""><span>${POKEMON[m - 1][1]}</span></button>`
   ).join("") + "</div>").join('<span class="ar" aria-hidden="true">›</span>') + "</div>";
 }
 function showInfo(i, msg = "") {
   const [n, name, g, types, , h, w, flag] = POKEMON[i];
-  const has = owned.has(n);
+  const has = col.has(n);
   $("infoBody").innerHTML = `
     <button class="x" data-close aria-label="Stäng">×</button>
     <div class="ihead">
@@ -396,7 +396,7 @@ info.addEventListener("click", e => {
   const go = e.target.closest("[data-go]");
   if (go) { showInfo(+go.dataset.go - 1); return; }
   const t = e.target.closest("[data-toggle]");
-  if (t) { const i = +t.dataset.toggle; showInfo(i, cheer(i, toggle(i))); }
+  if (t) { const i = +t.dataset.toggle; showInfo(i, toggle(i).text); }
 });
 info.addEventListener("close", filter);
 
@@ -429,21 +429,6 @@ $("clear").addEventListener("click", () => {
   $("q").value = ""; view.q = ""; $("clear").hidden = true; filter(); $("q").focus();
 });
 
-// Säkerhetskopia: en bit per Pokémon, base64.
-function encode() {
-  const bytes = new Uint8Array(Math.ceil(TOTAL / 8));
-  for (const n of owned) bytes[(n - 1) >> 3] |= 1 << ((n - 1) & 7);
-  return "PKD1-" + btoa(String.fromCharCode(...bytes));
-}
-function decode(s) {
-  const m = s.trim().match(/^PKD1-([A-Za-z0-9+/=\s]+)$/);
-  if (!m) return null;
-  let bin; try { bin = atob(m[1].replace(/\s/g, "")); } catch (e) { return null; }
-  const set = new Set();
-  for (let n = 1; n <= TOTAL; n++) if (bin.charCodeAt((n - 1) >> 3) & (1 << ((n - 1) & 7))) set.add(n);
-  return set;
-}
-
 const dlg = $("dlg");
 function applyPrefs() {
   const nm = prefs.name.trim();
@@ -451,7 +436,7 @@ function applyPrefs() {
   document.querySelectorAll(".modes button").forEach(b => b.setAttribute("aria-checked", b.dataset.mode === prefs.mode));
 }
 $("gear").addEventListener("click", () => {
-  $("code").value = encode(); $("msg").textContent = "";
+  $("code").value = col.code(); $("msg").textContent = "";
   $("name").value = prefs.name;
   dlg.showModal();
 });
@@ -463,24 +448,23 @@ document.querySelector(".modes").addEventListener("click", e => {
   prefs.mode = b.dataset.mode; savePrefs(); applyPrefs();
 });
 $("copy").addEventListener("click", async () => {
-  $("code").value = encode();
+  $("code").value = col.code();
   try { await navigator.clipboard.writeText($("code").value); $("msg").textContent = "Koden är kopierad!"; }
   catch (e) { $("code").select(); $("msg").textContent = "Markera koden och kopiera den själv."; }
 });
 let confirmRestore = false;
 $("restore").addEventListener("click", () => {
-  const set = decode($("code").value);
-  if (!set) { $("msg").textContent = "Koden fungerar inte. Klistra in hela koden (den börjar med PKD1-)."; return; }
+  const code = $("code").value, count = col.checkCode(code);
+  if (count === null) { $("msg").textContent = "Koden fungerar inte. Klistra in hela koden (den börjar med PKD1-)."; return; }
   if (!confirmRestore) {
     confirmRestore = true;
-    $("restore").textContent = `Ja, ersätt med ${set.size} st`;
-    $("msg").textContent = `Koden innehåller ${set.size} Pokémon. Din nuvarande samling (${owned.size} st) ersätts.`;
+    $("restore").textContent = `Ja, ersätt med ${count} st`;
+    $("msg").textContent = `Koden innehåller ${count} Pokémon. Din nuvarande samling (${col.progress().owned} st) ersätts.`;
     return;
   }
-  owned = set; save();
-  cards.forEach((_, i) => paint(i)); refresh();
+  col.restore(code); filter();
   confirmRestore = false; $("restore").textContent = "Läs in kod";
-  $("msg").textContent = `Klart! Du har nu ${owned.size} Pokémon.`;
+  $("msg").textContent = `Klart! Du har nu ${col.progress().owned} Pokémon.`;
 });
 dlg.addEventListener("close", () => { confirmRestore = false; $("restore").textContent = "Läs in kod"; });
 
